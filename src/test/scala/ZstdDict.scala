@@ -939,6 +939,22 @@ class ZstdDictSpec extends AnyFlatSpec {
       ddict2.close
       assert((input ++ input).toSeq == output.toSeq)
     }
+
+    it should s"release only a replaced single-mode dict in ZstdInputStream with legacy $legacy" in {
+      val ddict = new ZstdDictDecompress(dict)
+      val ddict2 = new ZstdDictDecompress(dict2)
+      val zis = new ZstdInputStreamNoFinalizer(new ByteArrayInputStream(Zstd.compressUsingDict(input, dict, 1)))
+      zis.setDict(ddict2)
+      zis.setRefMultipleDDicts(true)
+      zis.setDict(ddict)
+      ddict2.close()
+      zis.setRefMultipleDDicts(false)
+      intercept[IllegalStateException] {
+        ddict.close()
+      }
+      zis.close()
+      ddict.close()
+    }
   }
 
   val boundsDict = input.slice(0, 16 * 1024)

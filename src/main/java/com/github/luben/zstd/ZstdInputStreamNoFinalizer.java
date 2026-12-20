@@ -41,6 +41,7 @@ public class ZstdInputStreamNoFinalizer extends FilterInputStream {
     private boolean isMultiDict = false;
     // keep the active dict(s) alive
     private LinkedList<ZstdDictDecompress> active_dicts = new LinkedList<ZstdDictDecompress>();
+    private ZstdDictDecompress singleDict = null;
 
     /* JNI methods */
     public static native long recommendedDInSize();
@@ -107,15 +108,24 @@ public class ZstdInputStreamNoFinalizer extends FilterInputStream {
         dict.acquireSharedLock();
         int size = Zstd.loadFastDictDecompress(stream, dict);
         if (Zstd.isError(size)) {
-            dict.releaseSharedLock();
+            long code = Zstd.getErrorCode(size);
+            if (code == Zstd.errStageWrong() || code == Zstd.errDictionaryWrong()) {
+                dict.releaseSharedLock();
+            } else {
+                active_dicts.addFirst(dict);
+            }
             throw new ZstdIOException(size);
         }
-        // release the shared lock on the previously used dict if not using mulitple dicts (if any)
-        if (!active_dicts.isEmpty() && !isMultiDict) {
-            active_dicts.removeLast().releaseSharedLock();
+        ZstdDictDecompress previous = singleDict;
+        if (isMultiDict) {
+            active_dicts.addFirst(dict);
+            singleDict = null;
+        } else {
+            singleDict = dict;
         }
-        // keep the dict alive so it's not garbage collected
-        active_dicts.addFirst(dict);
+        if (previous != null) {
+            previous.releaseSharedLock();
+        }
         return this;
     }
 
@@ -138,9 +148,7 @@ public class ZstdInputStreamNoFinalizer extends FilterInputStream {
         if (Zstd.isError(size)) {
             throw new ZstdIOException(size);
         }
-        if (useMultiple) {
-            isMultiDict = true;
-        }
+        isMultiDict = useMultiple;
         return this;
     }
 
@@ -285,6 +293,10 @@ public class ZstdInputStreamNoFinalizer extends FilterInputStream {
         }
         while (active_dicts.size() > 0) {
             active_dicts.removeLast().releaseSharedLock();
+        }
+        if (singleDict != null) {
+            singleDict.releaseSharedLock();
+            singleDict = null;
         }
         isClosed = true;
         bufferPool.release(srcByteBuffer);
